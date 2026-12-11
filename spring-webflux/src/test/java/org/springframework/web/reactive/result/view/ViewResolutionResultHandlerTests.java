@@ -53,6 +53,7 @@ import org.springframework.web.reactive.HandlerResult;
 import org.springframework.web.reactive.accept.HeaderContentTypeResolver;
 import org.springframework.web.reactive.accept.RequestedContentTypeResolver;
 import org.springframework.web.server.NotAcceptableStatusException;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 
 import static java.nio.charset.StandardCharsets.*;
@@ -224,6 +225,43 @@ public class ViewResolutionResultHandlerTests {
 		exchange = MockServerWebExchange.from(get("/account.123"));
 		handler.handleResult(exchange, result).block(Duration.ofMillis(5000));
 		assertResponseBody(exchange, "account: {id=123}");
+	}
+
+	@Test
+	public void defaultViewNameWithRedirectPrefixFails() {
+		MethodParameter returnType = on(Handler.class).resolveReturnType(Mono.class, String.class);
+		HandlerResult result = new HandlerResult(new Object(), Mono.empty(), returnType, this.bindingContext);
+		ViewResolutionResultHandler handler = resultHandler(new TestViewResolver("account"));
+
+		MockServerWebExchange exchange = MockServerWebExchange.from(get("/redirect:account"));
+		Mono<Void> mono = handler.handleResult(exchange, result);
+		StepVerifier.create(mono)
+				.expectNextCount(0)
+				.expectError(ResponseStatusException.class)
+				.verify();
+	}
+
+	@Test
+	public void defaultViewNameWithRedirectPrefixDoesNotRedirect() {
+		testDefaultViewNameWithRedirectPrefix(Mono.empty(), on(Handler.class).resolveReturnType(Mono.class, Void.class));
+		testDefaultViewNameWithRedirectPrefix(new ConcurrentModel(), on(Handler.class).resolveReturnType(Model.class));
+		testDefaultViewNameWithRedirectPrefix(new TestBean("Joe"), on(Handler.class).resolveReturnType(TestBean.class));
+	}
+
+	private void testDefaultViewNameWithRedirectPrefix(Object returnValue, MethodParameter returnType) {
+		HandlerResult result = new HandlerResult(new Object(), returnValue, returnType, this.bindingContext);
+		UrlBasedViewResolver viewResolver = new UrlBasedViewResolver();
+		viewResolver.setApplicationContext(new StaticApplicationContext());
+		ViewResolutionResultHandler handler = resultHandler(viewResolver);
+
+		MockServerWebExchange exchange = MockServerWebExchange.from(get("/redirect:https://evil.example.org/x"));
+		StepVerifier.create(handler.handleResult(exchange, result))
+				.expectErrorSatisfies(ex -> {
+					assertTrue(ex instanceof ResponseStatusException);
+					assertEquals(HttpStatus.BAD_REQUEST, ((ResponseStatusException) ex).getStatus());
+				})
+				.verify();
+		assertNull(exchange.getResponse().getHeaders().getLocation());
 	}
 
 	@Test

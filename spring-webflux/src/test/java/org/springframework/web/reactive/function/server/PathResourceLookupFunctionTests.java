@@ -19,19 +19,33 @@ package org.springframework.web.reactive.function.server;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.function.Function;
 
+import org.junit.Assume;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 
 /**
  * @author Arjen Poutsma
  */
 public class PathResourceLookupFunctionTests {
+
+	@Rule
+	public final TemporaryFolder temporaryFolder = new TemporaryFolder();
+
 
 	@Test
 	public void normal() throws Exception {
@@ -94,6 +108,108 @@ public class PathResourceLookupFunctionTests {
 		StepVerifier.create(result)
 				.expectComplete()
 				.verify();
+	}
+
+	@Test
+	public void encodedPathTraversal() throws Exception {
+		// Use a location that must never be consulted: i.e. we're only testing upfront validations...
+		Resource location = mock(Resource.class);
+		given(location.createRelative(any())).willThrow(new AssertionError("Resource should not be resolved"));
+
+		// Singly encoded
+		testEncodedPathTraversal(location, "/resources/%2E%2E/testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%2E%2E%2Ftestsecret/secret.txt");
+
+		// Doubly encoded
+		testEncodedPathTraversal(location, "/resources/%252E%252E/testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%252E%252E%252Ftestsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%252F%252F%252E%252E%252F%252F%252E%252E/testsecret/secret.txt");
+
+		// "//" or a symbolic link ahead of "..": StringUtils#cleanPath cancels the ".."
+		// against the preceding path segment, while the file system does not
+		testEncodedPathTraversal(location, "/resources/%2F%2F..%2Ftestsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%2F%2F%2E%2E%2Ftestsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%5C%5C..%5Ctestsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/link/%2E%2E/testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/link/../testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/link/%252E%252E/testsecret/secret.txt");
+	}
+
+	private void testEncodedPathTraversal(Resource location, String requestPath) {
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
+
+		StepVerifier.create(function.apply(request(requestPath)))
+				.expectComplete()
+				.verify();
+	}
+
+	@Test
+	public void pathTraversalWithDuplicateSlashes() throws Exception {
+		File publicFolder = initFileSystemLocation();
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(publicFolder.getPath() + "/"));
+
+		// A resource under the location is still served
+		testResourceServed(function, "/resources/response.txt");
+
+		// "public//../secret.txt" resolves to the secret file one level above the location
+		testPathTraversal(function, "/resources/%2F%2F..%2Fsecret.txt");
+		testPathTraversal(function, "/resources/%2F%2F%2E%2E%2Fsecret.txt");
+		testPathTraversal(function, "/resources/%2F%2F..%2F%2F..%2F" + publicFolder.getParentFile().getName() + "%2Fsecret.txt");
+	}
+
+	@Test
+	public void pathTraversalWithSymbolicLink() throws Exception {
+		File publicFolder = initFileSystemLocation();
+		File otherFolder = this.temporaryFolder.newFolder("other");
+		Files.write(new File(otherFolder, "other.txt").toPath(), "other".getBytes(StandardCharsets.UTF_8));
+		try {
+			Files.createSymbolicLink(new File(publicFolder, "link").toPath(), otherFolder.toPath());
+		}
+		catch (IOException | UnsupportedOperationException ex) {
+			Assume.assumeNoException(ex);
+		}
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(publicFolder.getPath() + "/"));
+
+		// Resources under the location, also through the symbolic link, are still served
+		testResourceServed(function, "/resources/response.txt");
+		testResourceServed(function, "/resources/link/other.txt");
+
+		// "public/link/../secret.txt" resolves to "other/../secret.txt" on the file system,
+		// i.e. the secret file one level above the location
+		testPathTraversal(function, "/resources/link/%2E%2E/secret.txt");
+		testPathTraversal(function, "/resources/link/%2e%2e/secret.txt");
+		testPathTraversal(function, "/resources/link/../secret.txt");
+		testPathTraversal(function, "/resources/link%2F..%2Fsecret.txt");
+	}
+
+	private File initFileSystemLocation() throws IOException {
+		File root = this.temporaryFolder.getRoot();
+		Files.write(new File(root, "secret.txt").toPath(), "secret".getBytes(StandardCharsets.UTF_8));
+		File publicFolder = this.temporaryFolder.newFolder("public");
+		Files.write(new File(publicFolder, "response.txt").toPath(), "public".getBytes(StandardCharsets.UTF_8));
+		return publicFolder;
+	}
+
+	private void testResourceServed(PathResourceLookupFunction function, String requestPath) {
+		StepVerifier.create(function.apply(request(requestPath)))
+				.expectNextMatches(Resource::isReadable)
+				.expectComplete()
+				.verify();
+	}
+
+	private void testPathTraversal(PathResourceLookupFunction function, String requestPath) {
+		StepVerifier.create(function.apply(request(requestPath)))
+				.expectComplete()
+				.verify();
+	}
+
+	private ServerRequest request(String requestPath) {
+		// Use the URI variant to keep the raw, encoded request path as-is
+		return MockServerRequest.builder()
+				.uri(URI.create("https://localhost" + requestPath))
+				.build();
 	}
 
 	@Test

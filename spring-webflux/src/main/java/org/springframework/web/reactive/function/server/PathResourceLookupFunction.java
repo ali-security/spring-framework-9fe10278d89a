@@ -18,6 +18,8 @@ package org.springframework.web.reactive.function.server;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.io.UnsupportedEncodingException;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Function;
 
@@ -71,6 +73,9 @@ class PathResourceLookupFunction implements Function<ServerRequest, Mono<Resourc
 		if (!StringUtils.hasLength(path) || isInvalidPath(path)) {
 			return Mono.empty();
 		}
+		if (isInvalidEncodedPath(path)) {
+			return Mono.empty();
+		}
 
 		try {
 			Resource resource = this.location.createRelative(path);
@@ -113,8 +118,35 @@ class PathResourceLookupFunction implements Function<ServerRequest, Mono<Resourc
 				return true;
 			}
 		}
-		if (path.contains("..") && StringUtils.cleanPath(path).contains("../")) {
-			return true;
+		// Reject any "../" (or "..\") segment rather than only one that is left over after
+		// StringUtils#cleanPath: cleanPath cancels ".." against a preceding segment (an empty
+		// one from "//", or a symbolic link) that the file system does not cancel it against
+		return StringUtils.replace(path, "\\", "/").contains("../");
+	}
+
+	/**
+	 * Check whether the given, already decoded path contains further escape
+	 * sequences that would decode to an invalid path.
+	 * @param path the path to validate
+	 * @return {@code true} if the path is invalid, {@code false} otherwise
+	 */
+	private boolean isInvalidEncodedPath(String path) {
+		if (path.contains("%")) {
+			try {
+				// Guard against multiple levels of encoding
+				// Use URLDecoder (vs UriUtils) to preserve potentially decoded UTF-8 chars
+				String decodedPath = URLDecoder.decode(path, StandardCharsets.UTF_8.name());
+				if (isInvalidPath(decodedPath)) {
+					return true;
+				}
+				decodedPath = processPath(decodedPath);
+				if (isInvalidPath(decodedPath)) {
+					return true;
+				}
+			}
+			catch (IllegalArgumentException | UnsupportedEncodingException ex) {
+				// May not be possible to decode...
+			}
 		}
 		return false;
 	}
@@ -150,7 +182,30 @@ class PathResourceLookupFunction implements Function<ServerRequest, Mono<Resourc
 		if (resourcePath.contains("%") && StringUtils.uriDecode(resourcePath, StandardCharsets.UTF_8).contains("../")) {
 			return false;
 		}
+		if (isInvalidEncodedResourcePath(resourcePath)) {
+			return false;
+		}
 		return true;
+	}
+
+	private boolean isInvalidEncodedResourcePath(String resourcePath) {
+		if (resourcePath.contains("%")) {
+			try {
+				// Use URLDecoder (vs UriUtils) to preserve potentially decoded UTF-8 chars...
+				String decodedPath = URLDecoder.decode(resourcePath, StandardCharsets.UTF_8.name());
+				if (decodedPath.contains("%")) {
+					// Guard against multiple levels of encoding
+					decodedPath = URLDecoder.decode(decodedPath, StandardCharsets.UTF_8.name());
+					if (decodedPath.contains("../") || decodedPath.contains("..\\")) {
+						return true;
+					}
+				}
+			}
+			catch (IllegalArgumentException | UnsupportedEncodingException ex) {
+				// May not be possible to decode...
+			}
+		}
+		return false;
 	}
 
 

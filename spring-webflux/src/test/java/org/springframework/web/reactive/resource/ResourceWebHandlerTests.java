@@ -276,6 +276,15 @@ public class ResourceWebHandlerTests {
 		testInvalidPath("/%252E%252E/testsecret/secret.txt", handler);
 		testInvalidPath("%252E%252E%252Ftestsecret/secret.txt", handler);
 		testInvalidPath("%252F%252F%252E%252E%252F%252F%252E%252E" + secretPath, handler);
+
+		// CVE-2026-41843: case variants of WEB-INF and META-INF
+		testInvalidPath("/WEB-INF/web.xml", handler);
+		testInvalidPath("/web-inf/web.xml", handler);
+		testInvalidPath("/Web-Inf/web.xml", handler);
+		testInvalidPath("/META-INF/MANIFEST.MF", handler);
+		testInvalidPath("/meta-inf/manifest.mf", handler);
+		testInvalidPath("/Meta-Inf/MANIFEST.MF", handler);
+		testInvalidPath("/%77eb-inf/web.xml", handler);
 	}
 
 	private void testInvalidPath(String requestPath, ResourceWebHandler handler) {

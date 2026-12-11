@@ -135,6 +135,43 @@ public class PathResourceLookupFunctionTests {
 		testEncodedPathTraversal(location, "/resources/link/%252E%252E/testsecret/secret.txt");
 	}
 
+	@Test // CVE-2026-41843
+	public void protectedDirectoriesAreCaseInsensitive() throws Exception {
+		// Use a location that must never be consulted: i.e. we're only testing upfront validations...
+		Resource location = mock(Resource.class);
+		given(location.createRelative(any())).willThrow(new AssertionError("Resource should not be resolved"));
+
+		testEncodedPathTraversal(location, "/resources/WEB-INF/web.xml");
+		testEncodedPathTraversal(location, "/resources/web-inf/web.xml");
+		testEncodedPathTraversal(location, "/resources/Web-Inf/web.xml");
+		testEncodedPathTraversal(location, "/resources/META-INF/MANIFEST.MF");
+		testEncodedPathTraversal(location, "/resources/meta-inf/manifest.mf");
+		testEncodedPathTraversal(location, "/resources/Meta-Inf/MANIFEST.MF");
+		testEncodedPathTraversal(location, "/resources/%77eb-inf/web.xml");
+	}
+
+	@Test // CVE-2026-41843
+	public void protectedDirectoriesAreCaseInsensitiveOnFileSystem() throws Exception {
+		File publicFolder = initFileSystemLocation();
+		File webInf = new File(publicFolder, "web-inf");
+		Assume.assumeTrue(webInf.mkdir());
+		Files.write(new File(webInf, "web.xml").toPath(), "secret".getBytes(StandardCharsets.UTF_8));
+		File metaInf = new File(publicFolder, "meta-inf");
+		Assume.assumeTrue(metaInf.mkdir());
+		Files.write(new File(metaInf, "MANIFEST.MF").toPath(), "secret".getBytes(StandardCharsets.UTF_8));
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(publicFolder.getPath() + "/"));
+
+		// A resource under the location is still served
+		testResourceServed(function, "/resources/response.txt");
+
+		// Lower and mixed case variants of the protected directories are rejected
+		testPathTraversal(function, "/resources/web-inf/web.xml");
+		testPathTraversal(function, "/resources/meta-inf/MANIFEST.MF");
+		testPathTraversal(function, "/resources/%77eb-inf/web.xml");
+		testPathTraversal(function, "/resources/%6Deta-inf/MANIFEST.MF");
+	}
+
 	private void testEncodedPathTraversal(Resource location, String requestPath) {
 		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
 

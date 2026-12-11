@@ -21,11 +21,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import javax.servlet.http.HttpServletRequest;
 
@@ -35,7 +37,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.lang.Nullable;
 import org.springframework.util.AntPathMatcher;
 import org.springframework.util.Assert;
+import org.springframework.util.ResourceUtils;
 import org.springframework.util.StringUtils;
+import org.springframework.web.util.UriUtils;
 
 /**
  * Resolves request paths containing a version string that can be used as part
@@ -173,6 +177,9 @@ public class VersionResourceResolver extends AbstractResourceResolver {
 		}
 
 		String simplePath = versionStrategy.removeVersion(requestPath, candidateVersion);
+		if (shouldIgnoreInputPath(simplePath)) {
+			return null;
+		}
 		Resource baseResource = chain.resolveResource(request, simplePath, locations);
 		if (baseResource == null) {
 			return null;
@@ -228,6 +235,114 @@ public class VersionResourceResolver extends AbstractResourceResolver {
 			return this.versionStrategyMap.get(matchingPatterns.get(0));
 		}
 		return null;
+	}
+
+	/**
+	 * Whether the given path, obtained after removing the version from the
+	 * request path, should be ignored rather than passed on to the rest of the
+	 * resolver chain, i.e. whether it is empty or invalid as determined by
+	 * {@link #isInvalidPath(String)}, also once it has been decoded.
+	 * @param path the path to check
+	 * @return {@code true} if the path must not be resolved
+	 */
+	private boolean shouldIgnoreInputPath(String path) {
+		return (!StringUtils.hasText(path) || isInvalidPath(path) || isInvalidEncodedPath(path));
+	}
+
+	/**
+	 * Check whether the given path is invalid once decoded, also guarding
+	 * against multiple levels of encoding.
+	 */
+	private boolean isInvalidEncodedPath(String path) {
+		String decodedPath = decode(path);
+		if (decodedPath.contains("%")) {
+			// Guard against multiple levels of encoding
+			decodedPath = decode(decodedPath);
+		}
+		if (!StringUtils.hasText(decodedPath)) {
+			return true;
+		}
+		if (isInvalidPath(decodedPath)) {
+			return true;
+		}
+		decodedPath = normalizeInputPath(decodedPath);
+		return isInvalidPath(decodedPath);
+	}
+
+	private static String decode(String path) {
+		try {
+			return UriUtils.decode(path, StandardCharsets.UTF_8);
+		}
+		catch (Exception ex) {
+			return "";
+		}
+	}
+
+	/**
+	 * Replace backslash with forward slash, duplicate occurrences of slash with
+	 * a single slash, and any combination of leading slash and control
+	 * characters (00-1F and 7F) with a single "/" or "".
+	 */
+	private static String normalizeInputPath(String path) {
+		path = StringUtils.replace(path, "\\", "/");
+		StringBuilder sb = new StringBuilder(path.length());
+		char prev = 0;
+		for (int i = 0; i < path.length(); i++) {
+			char curr = path.charAt(i);
+			if (curr != '/' || prev != '/') {
+				sb.append(curr);
+			}
+			prev = curr;
+		}
+		path = sb.toString();
+		boolean slash = false;
+		for (int i = 0; i < path.length(); i++) {
+			char curr = path.charAt(i);
+			if (curr == '/') {
+				slash = true;
+			}
+			else if (curr > ' ' && curr != 127) {
+				return (slash ? "/" + path.substring(i) : path.substring(i));
+			}
+		}
+		return (slash ? "/" : "");
+	}
+
+	/**
+	 * Identifies invalid resource paths, mirroring the checks applied by
+	 * {@link ResourceHttpRequestHandler#isInvalidPath(String)}. Rejects:
+	 * <ul>
+	 * <li>Paths that contain "WEB-INF" or "META-INF", in any case
+	 * <li>Paths that represent a {@link ResourceUtils#isUrl valid URL}
+	 * or would represent one after the leading slash is removed.
+	 * <li>Paths that contain "../", also after a call to
+	 * {@link StringUtils#cleanPath}.
+	 * </ul>
+	 */
+	private boolean isInvalidPath(String path) {
+		String pathLowerCase = path.toLowerCase(Locale.ROOT);
+		if (pathLowerCase.contains("web-inf") || pathLowerCase.contains("meta-inf")) {
+			if (logger.isWarnEnabled()) {
+				logger.warn("Path with \"WEB-INF\" or \"META-INF\": [" + path + "]");
+			}
+			return true;
+		}
+		if (path.contains(":/")) {
+			String relativePath = (path.charAt(0) == '/' ? path.substring(1) : path);
+			if (ResourceUtils.isUrl(relativePath) || relativePath.startsWith("url:")) {
+				if (logger.isWarnEnabled()) {
+					logger.warn("Path represents URL or has \"url:\" prefix: [" + path + "]");
+				}
+				return true;
+			}
+		}
+		if (path.contains("../") || (path.contains("..") && StringUtils.cleanPath(path).contains("../"))) {
+			if (logger.isWarnEnabled()) {
+				logger.warn("Path contains \"../\" after call to StringUtils#cleanPath: [" + path + "]");
+			}
+			return true;
+		}
+		return false;
 	}
 
 
